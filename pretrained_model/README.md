@@ -46,9 +46,12 @@ Annotations:     Z:\Model_data\Segmentation_firstscans_20261110
 Experiment:      Z:\Model_data\EXP003_SwinUNETR_Pretrained_FirstScans
 ```
 
-An annotation such as `000297-000002.first scan.seg.nrrd` is paired with
-`000297-000002.nrrd`. Original scans without an annotation are ignored. The
-first six digits are used as the patient group, so all scans from the same
+Pairing uses only the leading twelve-digit scan identifier: six digits, a
+hyphen, and six digits (`000297-000002`). Everything after that identifier is
+ignored, so annotation names such as `000297-000002.first scan.seg.nrrd`,
+`000297-000002 first scan.nrrd`, and `000297-000002. first scan.nrrd` all pair
+with `000297-000002.nrrd`. Original scans without an annotation are ignored.
+The first six digits are used as the patient group, so all scans from the same
 patient remain in one split.
 
 For this VM, run the following files in order:

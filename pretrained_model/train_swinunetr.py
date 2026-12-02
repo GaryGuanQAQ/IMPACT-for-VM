@@ -32,6 +32,7 @@ LABEL_SUFFIXES = (
     "_annotation",
 )
 DEFAULT_SEED = 20261110
+IMPACT_CASE_ID_PATTERN = re.compile(r"^(\d{6}-\d{6})")
 
 
 def strip_medical_suffix(name: str) -> str:
@@ -44,6 +45,12 @@ def strip_medical_suffix(name: str) -> str:
 
 def normalise_case_id(path: Path, is_label: bool = False) -> str:
     case_id = strip_medical_suffix(path.name).strip()
+    # IMPACT filenames are not consistent after the numeric scan identifier
+    # (for example, " first scan", ". first scan", or ".first scan.seg").
+    # Pair on the stable leading identifier and ignore all later description.
+    impact_match = IMPACT_CASE_ID_PATTERN.match(case_id)
+    if impact_match:
+        return impact_match.group(1)
     if is_label:
         lowered = case_id.lower()
         for suffix in LABEL_SUFFIXES:
