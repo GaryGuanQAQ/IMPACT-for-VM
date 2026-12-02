@@ -19,7 +19,18 @@ from typing import Any
 import numpy as np
 
 SUPPORTED_SUFFIXES = (".nii.gz", ".nii", ".nrrd", ".mha", ".mhd")
-LABEL_SUFFIXES = ("_mask", "-mask", "_label", "-label", "_seg", "-seg", "_annotation")
+LABEL_SUFFIXES = (
+    ".first scan.seg",
+    "_first_scan_seg",
+    "_mask",
+    "-mask",
+    "_label",
+    "-label",
+    "_seg",
+    "-seg",
+    ".seg",
+    "_annotation",
+)
 DEFAULT_SEED = 20261110
 
 
@@ -65,22 +76,21 @@ def discover(folder: Path, is_label: bool = False) -> dict[str, Path]:
 def pair_cases(images_dir: Path, labels_dir: Path) -> list[dict[str, str]]:
     images = discover(images_dir)
     labels = discover(labels_dir, is_label=True)
-    missing_labels = sorted(set(images) - set(labels))
     missing_images = sorted(set(labels) - set(images))
-    if missing_labels or missing_images:
-        details = []
-        if missing_labels:
-            details.append("images without labels: " + ", ".join(missing_labels[:20]))
-        if missing_images:
-            details.append("labels without images: " + ", ".join(missing_images[:20]))
-        raise ValueError("Image/label pairing failed:\n" + "\n".join(details))
+    if missing_images:
+        raise ValueError(
+            "Annotations without matching original scans: " + ", ".join(missing_images[:20])
+        )
+    ignored = len(images) - len(labels)
+    if ignored:
+        print(f"[PAIRING] Ignoring {ignored} original scans that do not yet have annotations")
     return [
         {
             "case_id": normalise_case_id(images[key]),
             "image": str(images[key]),
             "label": str(labels[key]),
         }
-        for key in sorted(images)
+        for key in sorted(labels)
     ]
 
 
@@ -151,14 +161,7 @@ def preprocess_case(case: dict[str, str], cache_dir: Path, spacing: float) -> di
     label = sitk.DICOMOrient(label, "LPS")
     if not same_geometry(image, label):
         label = sitk.Resample(label, image, sitk.Transform(), sitk.sitkNearestNeighbor, 0)
-    old_size = np.asarray(image.GetSize(), dtype=float)
-    old_spacing = np.asarray(image.GetSpacing(), dtype=float)
-    new_spacing = np.asarray([spacing] * 3, dtype=float)
-    new_size = np.maximum(1, np.rint(old_size * old_spacing / new_spacing)).astype(int)
-    reference = sitk.Image([int(v) for v in new_size], sitk.sitkFloat32)
-    reference.SetSpacing(tuple(float(v) for v in new_spacing))
-    reference.SetOrigin(image.GetOrigin())
-    reference.SetDirection(image.GetDirection())
+    reference = make_resampling_reference(image, spacing, sitk.sitkFloat32)
     image = sitk.Resample(image, reference, sitk.Transform(), sitk.sitkLinear, -1000.0)
     label = sitk.Resample(label, reference, sitk.Transform(), sitk.sitkNearestNeighbor, 0)
     image_array = sitk.GetArrayFromImage(image).astype(np.float32)
@@ -178,6 +181,51 @@ def preprocess_case(case: dict[str, str], cache_dir: Path, spacing: float) -> di
         }
     )
     return updated
+
+
+def make_resampling_reference(image: Any, spacing: float, pixel_id: int):
+    import SimpleITK as sitk
+
+    old_size = np.asarray(image.GetSize(), dtype=float)
+    old_spacing = np.asarray(image.GetSpacing(), dtype=float)
+    new_spacing = np.asarray([spacing] * 3, dtype=float)
+    new_size = np.maximum(1, np.rint(old_size * old_spacing / new_spacing)).astype(int)
+    reference = sitk.Image([int(value) for value in new_size], pixel_id)
+    reference.SetSpacing(tuple(float(value) for value in new_spacing))
+    reference.SetOrigin(image.GetOrigin())
+    reference.SetDirection(image.GetDirection())
+    return reference
+
+
+def save_prediction_nrrd(
+    prediction: np.ndarray,
+    original_image_path: str,
+    destination: Path,
+    spacing: float,
+) -> None:
+    """Write a cached-space prediction on the original CT voxel grid."""
+    import SimpleITK as sitk
+
+    original = sitk.ReadImage(original_image_path)
+    oriented = sitk.DICOMOrient(original, "LPS")
+    reference = make_resampling_reference(oriented, spacing, sitk.sitkUInt8)
+    if tuple(reversed(reference.GetSize())) != prediction.shape:
+        raise ValueError(
+            f"Prediction shape {prediction.shape} does not match preprocessing grid "
+            f"{tuple(reversed(reference.GetSize()))}"
+        )
+    prediction_image = sitk.GetImageFromArray(prediction.astype(np.uint8))
+    prediction_image.CopyInformation(reference)
+    restored = sitk.Resample(
+        prediction_image,
+        original,
+        sitk.Transform(),
+        sitk.sitkNearestNeighbor,
+        0,
+        sitk.sitkUInt8,
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    sitk.WriteImage(restored, str(destination), True)
 
 
 def write_manifest(path: Path, payload: dict[str, Any]) -> None:
@@ -361,7 +409,16 @@ def validate_environment(args: argparse.Namespace, payload: dict[str, Any], incl
     return model
 
 
-def evaluate(model: Any, cases: list[dict[str, Any]], cache: NPZCache, device: Any, patch_size, limit=None):
+def evaluate(
+    model: Any,
+    cases: list[dict[str, Any]],
+    cache: NPZCache,
+    device: Any,
+    patch_size,
+    limit=None,
+    prediction_dir: Path | None = None,
+    prediction_spacing: float = 2.5,
+):
     import torch
     from monai.inferers import sliding_window_inference
 
@@ -386,6 +443,15 @@ def evaluate(model: Any, cases: list[dict[str, Any]], cache: NPZCache, device: A
                 "gt_voxels": int(truth.sum()),
                 "pred_voxels": int(prediction.sum()),
             }
+            if prediction_dir is not None:
+                prediction_path = prediction_dir / f"{case['case_id']}.pred.seg.nrrd"
+                save_prediction_nrrd(
+                    prediction,
+                    case["image"],
+                    prediction_path,
+                    prediction_spacing,
+                )
+                row["prediction_nrrd"] = str(prediction_path.resolve())
             rows.append(row)
             print(f"[EVAL {index}/{len(selected)}] {case['case_id']} Dice={dice:.4f}", flush=True)
     return rows
@@ -500,8 +566,16 @@ def command_test(args: argparse.Namespace) -> None:
     device = torch.device("cuda")
     model = model.to(device)
     test_cases = [case for case in payload["cases"] if case["split"] == "test"]
-    rows = evaluate(model, test_cases, NPZCache(), device, tuple(args.patch_size))
     output = args.output.resolve()
+    rows = evaluate(
+        model,
+        test_cases,
+        NPZCache(),
+        device,
+        tuple(args.patch_size),
+        prediction_dir=output / "predicted_nrrd",
+        prediction_spacing=float(payload["spacing_mm"][0]),
+    )
     write_csv(output / "held_out_test_cases.csv", rows)
     summary = {"mean_test_dice": float(np.mean([row["dice"] for row in rows])), "cases": len(rows)}
     (output / "held_out_test_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

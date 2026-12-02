@@ -36,6 +36,37 @@ If one patient has multiple scans, enter a patient-ID regular expression when pr
 7. Run `RUN_3_TRAIN.bat`. Re-running it resumes from `latest_model.pt`.
 8. Keep the test set untouched while changing settings. Run `RUN_4_FINAL_TEST.bat` once the final approach is chosen.
 
+## IMPACT FirstScans GPU VM configuration
+
+The configured launchers use these paths:
+
+```text
+Original scans:  Z:\Model_data\thorax_data_nrrd_converted_FirstScans
+Annotations:     Z:\Model_data\Segmentation_firstscans_20261110
+Experiment:      Z:\Model_data\EXP003_SwinUNETR_Pretrained_FirstScans
+```
+
+An annotation such as `000297-000002.first scan.seg.nrrd` is paired with
+`000297-000002.nrrd`. Original scans without an annotation are ignored. The
+first six digits are used as the patient group, so all scans from the same
+patient remain in one split.
+
+For this VM, run the following files in order:
+
+1. `INSTALL_OFFLINE.bat` once.
+2. `RUN_VM_1_PREPARE_AND_SMOKE.bat` to create the fixed split and run a short GPU test.
+3. `RUN_VM_2_TRAIN.bat` to train or resume the model.
+4. `RUN_VM_3_FINAL_TEST.bat` only after training/model choices are final.
+
+Final held-out predictions are written to:
+
+```text
+Z:\Model_data\EXP003_SwinUNETR_Pretrained_FirstScans\test_results\predicted_nrrd
+```
+
+Each predicted segmentation uses the original CT's size, spacing, origin and
+direction and is named like `000297-000002.pred.seg.nrrd`.
+
 The default patient split is 70% training, 15% validation and 15% held-out test, using a fixed seed. With only about 40 labelled scans, results will have high variance; after the first end-to-end run, grouped cross-validation should be considered for a more stable estimate.
 
 ## Training choices for the small dataset
